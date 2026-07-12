@@ -1,6 +1,6 @@
 # GFC Provider Chain Manager
 
-GUI.for.Clash / GUI.for.Cores plugin for creating a friendly virtual chained-proxy subscription from nodes imported through `proxy-providers`.
+GUI.for.Clash / GUI.for.Cores plugin for creating friendly chained proxies from nodes imported through `proxy-providers`.
 
 This is a redesigned provider-aware chain manager, not a copy of the existing card-click chain plugin. It treats chain configuration as explicit rules:
 
@@ -21,13 +21,14 @@ Runtime path:
 local -> front-node -> target-node -> website
 ```
 
-The existing chain-manager pattern mutates or copies provider nodes into `proxies`, which makes it unclear whether users are selecting the original node or the chained node. This plugin fixes that by:
+The existing chain-manager pattern mutates provider nodes or copies them without a distinct chained identity, which makes it unclear whether users are selecting the original node or the chained node. This plugin fixes that by:
 
 - loading provider nodes from subscription files;
 - creating new chained nodes by stable GUI proxy IDs, without mutating the original nodes;
-- automatically creating and maintaining a real local subscription named `链式出口`;
+- automatically creating and maintaining a real local subscription named `链式出口` as the plugin's persisted output;
 - writing generated nodes to `data/subscribes/ID_provider_chain_virtual.yaml`;
-- attaching that subscription to related strategy groups.
+- inlining generated nodes into the runtime `proxies` list so current Mihomo dashboards can resolve their details;
+- attaching generated proxy names to related strategy groups;
 - showing rule previews and invalid-rule warnings in the UI.
 
 ## Official Plugin Shape
@@ -131,20 +132,22 @@ proxy-groups:
       - ID_8l1u8mi5
 ```
 
-the generated config becomes:
+the generated runtime config becomes:
 
 ```yaml
-proxy-providers:
-  ID_provider_chain_virtual:
-    type: file
-    path: ../subscribes/ID_provider_chain_virtual.yaml
+proxies:
+  - name: 链式出口 | node-a | 前置 front-proxy
+    dialer-proxy: front-proxy
 
 proxy-groups:
   - name: openai
     use:
       - ID_8l1u8mi5
-      - ID_provider_chain_virtual
+    proxies:
+      - 链式出口 | node-a | 前置 front-proxy
 ```
+
+The virtual subscription is intentionally not registered as a runtime `proxy-provider`. Recent Mihomo versions keep provider nodes out of the top-level `/proxies` response, while GUI.for.Clash resolves strategy-card details from that response. Inlining the generated proxies keeps them visible and selectable without changing their `dialer-proxy` behavior.
 
 The plugin also maintains the real GUI subscription entry in `data/subscribes.yaml`:
 
@@ -155,7 +158,7 @@ The plugin also maintains the real GUI subscription entry in `data/subscribes.ya
   path: data/subscribes/ID_provider_chain_virtual.yaml
 ```
 
-The local subscription file contains:
+The local subscription file still contains:
 
 ```yaml
 proxies:

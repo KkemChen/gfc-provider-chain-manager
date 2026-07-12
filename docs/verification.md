@@ -16,24 +16,26 @@ Expected:
   path: data/subscribes/ID_provider_chain_virtual.yaml
 ```
 
-Then check the generated config and mihomo API:
+Then check the generated config. The chain nodes should be under top-level `proxies`, their names should be listed in the related group's `proxies`, and the virtual ID should not remain under `proxy-providers` or group `use`:
 
 ```powershell
-rg -n "ID_provider_chain_virtual|链式出口" "C:\Program Files\GUI.for.Clash\data\mihomo\config.yaml"
+rg -n "ID_provider_chain_virtual|链式出口|dialer-proxy" "C:\Program Files\GUI.for.Clash\data\mihomo\config.yaml"
 ```
 
 ```powershell
 $secret = '<external-controller secret>'
 $data = Invoke-RestMethod -Headers @{Authorization="Bearer $secret"} -Uri 'http://127.0.0.1:20113/proxies'
-$data.proxies.PSObject.Properties.Name | Where-Object { $_ -like '链式出口 | *' }
-$data.proxies.'链式出口 | trojan-outlet-15022-vfj00xzy-trojan | 前置 <front proxy name>' |
-  Select-Object name,type,'provider-name','dialer-proxy',alive
+$data.proxies.PSObject.Properties |
+  Where-Object { $_.Name -match ' ← ' } |
+  ForEach-Object { $_.Value } |
+  Select-Object name,type,alive
 ```
 
-Expected:
+Expected: the generated node exists in the top-level API response with its real name and protocol type. The generated config entry—not the API summary—contains the selected front proxy:
 
 ```text
-dialer-proxy: <front proxy name>
+name: <generated chain name>
+type: <outlet protocol>
 ```
 
-The original outlet node should still exist unchanged. Select the generated `链式出口` virtual subscription in GUI.for.Clash strategy groups.
+The original outlet node should still exist unchanged. The generated chain node should appear as a normal named card in the related GUI.for.Clash strategy groups; there should be no blank `0` card for it.

@@ -4,8 +4,9 @@ const PLUGIN_ID = 'gfc-provider-chain-manager'
 const VIRTUAL_SUBSCRIBE_BASE_ID = 'ID_provider_chain_virtual'
 const VIRTUAL_PROVIDER_NAME = '链式出口'
 const PLUGIN_DISPLAY_NAME = 'Provider 链式代理管理'
+const PLUGIN_VERSION = 'v1.1.0'
 const PLUGIN_SOURCE_URL = 'https://raw.githubusercontent.com/KkemChen/gfc-provider-chain-manager/main/src/plugin-provider-chain-manager.js'
-const PLUGIN_DESCRIPTION = '通过本地订阅生成 provider 友好的链式出口节点，支持清理残留和订阅刷新联动。'
+const PLUGIN_DESCRIPTION = '通过本地订阅生成并内联 provider 链式出口节点，兼容新版 Mihomo 节点展示。'
 const REQUIRED_PLUGIN_TRIGGERS = ['on::manual', 'on::generate', 'on::subscribe']
 
 const DEFAULT_OPTIONS = {
@@ -43,7 +44,6 @@ const onGenerate = async (config, profile) => {
   const activeRules = normalizeRules(state).filter((rule) => rule.enabled !== false)
 
   await createVirtualSubscription(config, context, activeRules, options, subscribesStore)
-  cleanupVirtualProxyNodes(config)
 
   return config
 }
@@ -87,7 +87,7 @@ function normalizePluginEntry(entry = {}) {
   return {
     ...entry,
     id,
-    version: entry.version || 'v1.0.0',
+    version: PLUGIN_VERSION,
     name: PLUGIN_DISPLAY_NAME,
     description: PLUGIN_DESCRIPTION,
     tags: Array.isArray(entry.tags) ? entry.tags : [],
@@ -158,8 +158,7 @@ async function rebuildVirtualSubscriptionAfterSubscribe(subscription, updatedPro
     if (chainProxies.length === 0) {
       await clearVirtualArtifacts({ subscribesStore })
     } else {
-      const descriptor = await writeVirtualSubscribe(chainProxies, subscribesStore)
-      await refreshKernelProvider(config, descriptor.id)
+      await writeVirtualSubscribe(chainProxies, subscribesStore)
     }
   }
 }
@@ -182,16 +181,15 @@ async function createVirtualSubscription(config, context, rules, options, subscr
     return
   }
 
-  const descriptor = await writeVirtualSubscribe(chainProxies, subscribesStore)
-  config['proxy-providers'] = config['proxy-providers'] || {}
-  config['proxy-providers'][descriptor.id] = {
-    type: 'file',
-    path: `../subscribes/${descriptor.id}.yaml`,
-  }
+  await writeVirtualSubscribe(chainProxies, subscribesStore)
+  config.proxies = [
+    ...(Array.isArray(config.proxies) ? config.proxies : []),
+    ...Plugins.deepClone(chainProxies),
+  ]
   ensureProxyServerNameserver(config)
 
   if (options.attachVirtualProvider) {
-    attachVirtualProviderToGroups(config, affectedProviderIds, descriptor.id)
+    attachVirtualProxiesToGroups(config, affectedProviderIds, chainProxies)
   }
 }
 
@@ -531,16 +529,18 @@ function addKnown(idToName, nameToId, id, name) {
   nameToId[name] = id
 }
 
-function attachVirtualProviderToGroups(config, affectedProviderIds, providerId) {
+function attachVirtualProxiesToGroups(config, affectedProviderIds, chainProxies) {
   const groups = Array.isArray(config['proxy-groups']) ? config['proxy-groups'] : []
   if (groups.length === 0) return
+  const chainNames = chainProxies.map((proxy) => proxy?.name).filter(Boolean)
+  if (chainNames.length === 0) return
 
   let attached = false
   for (const group of groups) {
-    if (!Array.isArray(group.use)) group.use = []
-    const usesAffectedProvider = group.use.some((usedProviderId) => affectedProviderIds.has(usedProviderId))
+    const usesAffectedProvider = Array.isArray(group.use)
+      && group.use.some((usedProviderId) => affectedProviderIds.has(usedProviderId))
     if (usesAffectedProvider) {
-      group.use = uniqueNames([...group.use, providerId])
+      group.proxies = uniqueNames([...(Array.isArray(group.proxies) ? group.proxies : []), ...chainNames])
       attached = true
     }
   }
@@ -548,8 +548,7 @@ function attachVirtualProviderToGroups(config, affectedProviderIds, providerId) 
   if (attached) return
   for (const group of groups) {
     if (!['select', 'url-test', 'fallback', 'load-balance'].includes(group.type)) continue
-    if (!Array.isArray(group.use)) group.use = []
-    group.use = uniqueNames([...group.use, providerId])
+    group.proxies = uniqueNames([...(Array.isArray(group.proxies) ? group.proxies : []), ...chainNames])
   }
 }
 
@@ -725,12 +724,6 @@ function ensureProxyServerNameserver(config) {
   ]
 }
 
-async function readCurrentKernelConfig() {
-  const raw = await Plugins.ReadFile('data/mihomo/config.yaml').catch(() => '')
-  if (!raw) return {}
-  return Plugins.YAML.parse(raw || '{}') || {}
-}
-
 function buildContextConfigForProfile(profile) {
   const providerIds = uniqueNames(
     (profile?.proxyGroupsConfig || [])
@@ -747,30 +740,6 @@ function buildContextConfigForProfile(profile) {
     proxies: [],
     'proxy-providers': proxyProviders,
   }
-}
-
-async function refreshKernelProvider(config, providerId) {
-  if (typeof Plugins.HttpPut !== 'function') return
-
-  const controller = normalizeController(config['external-controller'])
-  if (!controller || !providerId) return
-
-  const headers = {}
-  if (config.secret) headers.Authorization = `Bearer ${config.secret}`
-
-  await Plugins.HttpPut(
-    `${controller}/providers/proxies/${encodeURIComponent(providerId)}`,
-    headers,
-    ''
-  ).catch(() => null)
-}
-
-function normalizeController(controller) {
-  if (!controller) return ''
-  const value = String(controller).trim()
-  if (!value) return ''
-  if (/^https?:\/\//i.test(value)) return value.replace(/\/+$/, '')
-  return `http://${value.replace(/\/+$/, '')}`
 }
 
 function uniqueNames(names) {
@@ -1057,7 +1026,7 @@ async function showUI(profile) {
             <div v-if="showAdvanced" style="display: flex; flex-direction: column; gap: 8px; font-size: 12px; margin-top: 10px; border-top: 1px solid var(--border-color); padding-top: 8px;">
               <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; opacity: 0.85;">
                 <input type="checkbox" v-model="options.attachVirtualProvider" style="cursor: pointer; margin: 0;" />
-                <span>自动把“链式出口”本地订阅挂到相关策略组</span>
+                <span>自动把生成的链式节点加入相关策略组</span>
               </label>
               <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; padding-top: 4px;">
                 <div style="opacity: 0.62; line-height: 1.4;">清理生成物和策略组残留，保留当前链式规则。</div>
@@ -1335,10 +1304,8 @@ async function showUI(profile) {
           return
         }
 
-        const descriptor = await writeVirtualSubscribe(chainProxies, subscribesStore)
-        const kernelConfig = await readCurrentKernelConfig()
-        await refreshKernelProvider(kernelConfig, descriptor.id)
-        Plugins.message.success('已保存，并刷新“链式出口”本地订阅')
+        await writeVirtualSubscribe(chainProxies, subscribesStore)
+        Plugins.message.success('已保存“链式出口”本地订阅；请重新应用配置以加载链式节点')
       },
       afterClose() {
         modal.destroy()
