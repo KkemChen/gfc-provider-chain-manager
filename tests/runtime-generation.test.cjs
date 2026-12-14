@@ -7,6 +7,7 @@ const vm = require('node:vm')
 function loadPluginHarness() {
   const files = new Map([['data/subscribes.yaml', '[]']])
   const Plugins = {
+    useSubscribesStore: () => ({ subscribes: [], getSubscribeById: () => ({ proxies: [] }) }),
     deepClone(value) {
       return JSON.parse(JSON.stringify(value))
     },
@@ -35,12 +36,12 @@ function loadPluginHarness() {
   const source = fs.readFileSync(sourcePath, 'utf8')
   const context = vm.createContext({ Plugins, setTimeout })
   vm.runInContext(
-    `${source}\n;globalThis.__testHooks = { createVirtualSubscription };`,
+    `${source}\n;globalThis.__testHooks = { createVirtualSubscription, onGenerate };`,
     context,
     { filename: sourcePath },
   )
 
-  return { files, createVirtualSubscription: context.__testHooks.createVirtualSubscription }
+  return { files, ...context.__testHooks }
 }
 
 function makeFixture() {
@@ -152,3 +153,35 @@ test('keeps generated proxies top-level when automatic group attachment is disab
   assert.deepEqual(Array.from(config['proxy-groups'][0].use), ['source_provider'])
   assert.deepEqual(Array.from(config['proxy-groups'][0].proxies), [])
 })
+
+test('skips a removed front node even when its name remains in saved metadata', async () => {
+  const harness = loadPluginHarness()
+  const { config, context, rules } = makeFixture()
+  config.proxies = []
+  await harness.createVirtualSubscription(config, context, rules, { attachVirtualProvider: true }, { subscribes: [] })
+  assert.equal(config.proxies.length, 0)
+  assert.equal(harness.files.has('data/subscribes/ID_provider_chain_virtual.yaml'), false)
+})
+
+for (const outputPaused of [false, true]) {
+  test(`handles stale group members after refresh (paused=${outputPaused})`, async () => {
+    const { files, onGenerate } = loadPluginHarness()
+    files.set('data/third/provider-chain-manager/demo.json', JSON.stringify({ options: { outputPaused }, rules: [] }))
+    const groups = [
+      { name: 'mixed', proxies: ['removed', 'kept', 'DIRECT', 'empty'] },
+      { name: 'empty', proxies: ['removed'] },
+      { name: 'provider', proxies: ['removed'], use: ['source'] },
+      { name: 'auto', proxies: ['removed'], 'include-all': true },
+    ]
+    const profile = {
+      id: 'demo',
+      proxyGroupsConfig: groups.map(g => ({
+        name: g.name,
+        proxies: g.proxies.map(name => ({ name, type: name === 'DIRECT' ? 'Built-In' : 'source' })),
+      })),
+    }
+    await onGenerate({ proxies: [{ name: 'kept' }], 'proxy-groups': groups }, profile)
+    assert.deepEqual(groups.map(g => Array.from(g.proxies)), [['kept', 'DIRECT', 'empty'], ['REJECT'], [], []])
+    assert.equal(profile.proxyGroupsConfig[0].proxies.length, 4)
+  })
+}

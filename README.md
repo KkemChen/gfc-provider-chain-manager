@@ -186,3 +186,7 @@ Runtime path:
 ```text
 local -> anytls-node -> trojan-node -> target
 ```
+
+## Subscription changes in v1.1.1
+
+When a subscription drops a node, the plugin skips chains whose front node is missing. It removes stale subscription references from generated groups while keeping the saved profile and chain rules intact. A group that loses all configured members uses `REJECT` unless it has a provider or automatic source. To restore service for that group, select a replacement node and regenerate the configuration.

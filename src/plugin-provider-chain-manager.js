@@ -4,7 +4,7 @@ const PLUGIN_ID = 'gfc-provider-chain-manager'
 const VIRTUAL_SUBSCRIBE_BASE_ID = 'ID_provider_chain_virtual'
 const VIRTUAL_PROVIDER_NAME = '链式出口'
 const PLUGIN_DISPLAY_NAME = 'Provider 链式代理管理'
-const PLUGIN_VERSION = 'v1.1.0'
+const PLUGIN_VERSION = 'v1.1.1'
 const PLUGIN_SOURCE_URL = 'https://raw.githubusercontent.com/KkemChen/gfc-provider-chain-manager/main/src/plugin-provider-chain-manager.js'
 const PLUGIN_DESCRIPTION = '通过本地订阅生成并内联 provider 链式出口节点，兼容新版 Mihomo 节点展示。'
 const REQUIRED_PLUGIN_TRIGGERS = ['on::manual', 'on::generate', 'on::subscribe']
@@ -35,8 +35,10 @@ const onGenerate = async (config, profile) => {
   const options = { ...DEFAULT_OPTIONS, ...(state.options || {}) }
   cleanupVirtualProviderReferences(config)
   cleanupVirtualProxyNodes(config)
+  pruneMissingMembers(config, profile, subscribesStore)
   if (options.outputPaused) {
     await clearVirtualArtifacts({ subscribesStore })
+    guardEmptyGroups(config, profile)
     return config
   }
 
@@ -45,6 +47,7 @@ const onGenerate = async (config, profile) => {
 
   await createVirtualSubscription(config, context, activeRules, options, subscribesStore)
 
+  guardEmptyGroups(config, profile)
   return config
 }
 
@@ -209,6 +212,9 @@ function buildChainProxies(config, context, rules) {
 
     const sourceProxy = sourceProxies.find((proxy) => proxy?.name === targetName)
     if (!sourceProxy) continue
+    if (!sourceProxies.some(node => node?.name === viaName)
+      && !(config['proxy-groups'] || []).some(group => group.name === viaName)
+      && !['DIRECT', 'REJECT', 'REJECT-DROP'].includes(viaName)) continue
 
     const chainProxy = Plugins.deepClone(sourceProxy)
     const chainName = makeChainProxyName(targetName, viaName, usedNames)
@@ -226,6 +232,31 @@ function buildChainProxies(config, context, rules) {
   }
 
   return { chainProxies, affectedProviderIds }
+}
+
+// Only prune explicit subscription members. Preserve built-ins and custom groups.
+function pruneMissingMembers(config, profile, store) {
+  const live = new Set([...(config.proxies || []), ...(config['proxy-groups'] || [])].map(x => x.name))
+  for (const group of config['proxy-groups'] || []) {
+    if (!Array.isArray(group.proxies)) continue
+    const configured = profile.proxyGroupsConfig?.find(g => g.name === group.name)
+    const missing = new Set()
+    for (const ref of configured?.proxies || []) {
+      if (!ref?.name || !ref.type || ref.type === 'Built-In' || live.has(ref.name)) continue
+      const sub = store.getSubscribeById(ref.type)
+      if (Array.isArray(sub?.proxies) && !sub.proxies.some(p => p.name === ref.name)) missing.add(ref.name)
+    }
+    group.proxies = group.proxies.filter(name => !missing.has(name))
+  }
+}
+function guardEmptyGroups(config, profile) {
+  for (const group of config['proxy-groups'] || []) {
+    if (group.proxies?.length || group.use?.length || group['include-all'] ||
+        group['include-all-proxies'] || group['include-all-providers']) continue
+    if (profile.proxyGroupsConfig?.some(g => g.name === group.name && g.proxies?.length)) {
+      group.proxies = ['REJECT']
+    }
+  }
 }
 
 function resolveRuleNames(rule, context) {
